@@ -9,6 +9,9 @@ import io.askimo.core.providers.ProviderModelUtils
 import io.askimo.core.providers.llama.LlamaServerProcessManager
 import io.askimo.core.util.appJson
 import io.askimo.core.util.httpGet
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -223,6 +226,29 @@ enum class OpenAiCompatibleTemplate(
         helpTextKey = "provider.template.together_ai.help",
     ),
 
+    UNBOUND_AI(
+        displayName = "Unbound AI",
+        initials = "UA",
+        taglineKey = "provider.template.unbound_ai.tagline",
+        baseUrl = "https://api.useunbound.ai/v1",
+        isApiKeyRequired = true,
+        apiKeyUrl = "https://useunbound.ai/settings/api/keys",
+        helpTextKey = "provider.template.unbound_ai.help",
+        // The same catalog includes media and Studio models, even some marked as chat.
+        modelFetcher = { apiKey, baseUrl, httpVersion ->
+            val url = "${baseUrl.trimEnd('/')}/models"
+            val (_, body) = httpGet(url, headers = mapOf("Authorization" to "Bearer $apiKey"), httpVersion = httpVersion)
+            appJson.parseToJsonElement(body).jsonObject["data"]?.jsonArray.orEmpty()
+                .asSequence()
+                .filterIsInstance<JsonObject>()
+                .filter { it.isUnboundChatModel() }
+                .mapNotNull { it["id"]?.run { jsonPrimitive.contentOrNull }?.takeIf(String::isNotBlank) }
+                .distinct()
+                .sorted()
+                .toList()
+        },
+    ),
+
     LITE_LLM(
         displayName = "LiteLLM",
         initials = "LL",
@@ -309,3 +335,10 @@ enum class OpenAiCompatibleTemplate(
         httpVersion = HttpVersion.HTTP_1_1,
     ),
 }
+
+private fun JsonObject.isUnboundChatModel(): Boolean = JsonPrimitive("chat") in (this["operations"] as? JsonArray).orEmpty() &&
+    JsonPrimitive("text") in (this["output_modalities"] as? JsonArray).orEmpty() &&
+    (this["capabilities"] as? JsonObject)?.get("streaming") == JsonPrimitive(true) &&
+    this["adult"] != JsonPrimitive(true) &&
+    this["studio_endpoint"]?.run { jsonPrimitive.contentOrNull } == null &&
+    listOf("id", "name").none { this[it]?.run { jsonPrimitive.contentOrNull }?.contains("spicy", ignoreCase = true) == true }
